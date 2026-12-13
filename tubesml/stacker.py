@@ -170,7 +170,7 @@ class Stacker(BaseTransformer, RegressorMixin, ClassifierMixin):
                 UserWarning,
             )
 
-    def fit(self, X, y):
+    def fit(self, X, y, sample_weight=None):
         """
         This method uses ``tubesml.cv_score`` to create out of fold predictions from each of the estimators provided
         in ``estimators``.

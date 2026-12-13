@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import RidgeClassifier
 from sklearn.pipeline import Pipeline
 
 import tubesml as tml
@@ -153,9 +154,9 @@ def test_gridsearch_nopipeline(random):
     df_1 = df.drop("target", axis=1)
     df_1 = tml.DfImputer().fit_transform(df_1)
 
-    model = LogisticRegression(solver="lbfgs")
+    model = RidgeClassifier()
 
-    param_grid = {"C": np.arange(1, 10)}
+    param_grid = {"alpha": np.arange(1, 10)}
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")

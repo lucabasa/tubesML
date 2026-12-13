@@ -242,11 +242,13 @@ def test_fit_params():
     y = df["target"]
     df_1 = df.drop("target", axis=1)
 
+    weights = [1] * len(df_1)
+
     kfold = KFold(n_splits=3)
 
     # XGBoost
     model = XGBClassifier(early_stopping_rounds=5)
-    fit_params = {"verbose": False}
+    fit_params = {"verbose": False, "sample_weight": weights}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with warnings.catch_warnings():
@@ -268,7 +270,7 @@ def test_fit_params():
     # LightGBM
     model = LGBMClassifier()
     callbacks = [early_stopping(10, verbose=0)]
-    fit_params = {"callbacks": callbacks}
+    fit_params = {"callbacks": callbacks, "sample_weight": weights}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with warnings.catch_warnings():
@@ -300,6 +302,8 @@ def test_fit_params_pipeline():
     y = df["target"]
     df_1 = df.drop("target", axis=1)
 
+    weights = [1] * len(df_1)
+
     kfold = KFold(n_splits=3)
 
     pipe_transf = Pipeline(
@@ -318,7 +322,7 @@ def test_fit_params_pipeline():
     # XGBoost
     model = XGBClassifier(early_stopping_rounds=5)
     full_pipe = Pipeline([("pipe", pipe), ("model", model)])
-    fit_params = {"verbose": False}
+    fit_params = {"verbose": False, "sample_weight": weights}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with warnings.catch_warnings():
@@ -341,7 +345,7 @@ def test_fit_params_pipeline():
     model = LGBMClassifier()
     callbacks = [early_stopping(10, verbose=0)]
     full_pipe = Pipeline([("pipe", pipe), ("model", model)])
-    fit_params = {"callbacks": callbacks}
+    fit_params = {"callbacks": callbacks, "sample_weight": weights}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with warnings.catch_warnings():
