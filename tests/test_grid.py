@@ -155,7 +155,7 @@ def test_gridsearch_nopipeline(random):
 
     model = LogisticRegression(solver="lbfgs")
 
-    param_grid = {"C": np.arange(1, 10)}
+    param_grid = {"alpha": np.arange(1, 10)}
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")

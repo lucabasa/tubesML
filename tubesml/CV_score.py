@@ -263,13 +263,23 @@ class CrossValidate:
         pred = None
         if self.early_stopping:
             # Fit the model with early stopping
-            model.fit(
-                trn_data,
-                trn_target,
-                eval_set=[(trn_data, trn_target), (val_data, val_target)],
-                sample_weight=trn_weight,
-                **self.fit_params,
-            )
+            try:
+                model.fit(
+                    trn_data,
+                    trn_target,
+                    eval_X=val_data,
+                    eval_y=val_target,
+                    sample_weight=trn_weight,
+                    **self.fit_params,
+                )
+            except TypeError:
+                model.fit(
+                    trn_data,
+                    trn_target,
+                    eval_set=[(trn_data, trn_target), (val_data, val_target)],
+                    sample_weight=trn_weight,
+                    **self.fit_params,
+                )
             # store iteration used
             try:
                 self.iteration.append(model.best_iteration)
