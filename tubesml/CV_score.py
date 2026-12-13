@@ -163,6 +163,7 @@ class CrossValidate:
             self.groups = None
         else:
             self.groups = data[groups]
+            self.train = data.drop(groups, axis=1).copy()
         self.pseudo_label = pseudo_label
         self.pseudo_label_confidence = pseudo_label_confidence
         self._check_input()
