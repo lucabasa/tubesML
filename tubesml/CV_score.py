@@ -187,16 +187,35 @@ class CrossValidate:
                 trn_data, val_data, trn_target
             )
 
+            if self.sample_weight is not None:
+                trn_weight = self.sample_weight.iloc[train_index].values.ravel()
+            else:
+                trn_weight = None
+
             if self.pseudo_label:
                 model_2 = clone(model)
 
-            oof, pred = self._fit_predict(model, transf_pipe, trn_data, trn_target, val_data, val_target, test_data)
+            oof, pred = self._fit_predict(
+                model=model,
+                trn_data=trn_data,
+                trn_target=trn_target,
+                trn_weight=trn_weight,
+                val_data=val_data,
+                val_target=val_target,
+                test_data=test_data,
+            )
 
             if self.pseudo_label and self.df_test is not None:
                 trn_data_2, trn_target_2 = self._add_pseudo_labels(trn_data, trn_target, test_data, pred)
 
                 oof, pred = self._fit_predict(
-                    model_2, transf_pipe, trn_data_2, trn_target_2, val_data, val_target, test_data
+                    model=model_2,
+                    trn_data=trn_data_2,
+                    trn_target=trn_target_2,
+                    trn_weight=trn_weight,
+                    val_data=val_data,
+                    val_target=val_target,
+                    test_data=test_data,
                 )
 
             if self.regression:
@@ -240,12 +259,16 @@ class CrossValidate:
             self._postprocess_prediction()
             return self.oof, self.pred, self.result_dict
 
-    def _fit_predict(self, model, transf_pipe, trn_data, trn_target, val_data, val_target, test_data):
+    def _fit_predict(self, model, trn_data, trn_target, val_data, val_target, test_data, trn_weight):
         pred = None
         if self.early_stopping:
             # Fit the model with early stopping
             model.fit(
-                trn_data, trn_target, eval_set=[(trn_data, trn_target), (val_data, val_target)], **self.fit_params
+                trn_data,
+                trn_target,
+                eval_set=[(trn_data, trn_target), (val_data, val_target)],
+                sample_weight=trn_weight,
+                **self.fit_params,
             )
             # store iteration used
             try:
@@ -253,7 +276,7 @@ class CrossValidate:
             except AttributeError:
                 self.iteration.append(model.best_iteration_)
         else:
-            model.fit(trn_data, trn_target, **self.fit_params)
+            model.fit(trn_data, trn_target, sample_weight=trn_weight, **self.fit_params)
 
         if self.regression:
             oof = model.predict(val_data).ravel()
@@ -338,6 +361,13 @@ class CrossValidate:
             self.estimator.steps
         except AttributeError:
             self.estimator = Pipeline([("transf", BaseTransformer()), ("model", self.estimator)])
+
+        if "sample_weight" in self.fit_params.keys():
+            self.sample_weight = self.fit_params.pop("sample_weight")
+            if not isinstance(self.sample_weight, pd.Series):
+                self.sample_weight = pd.Series(self.sample_weight)
+        else:
+            self.sample_weight = None
 
     def _get_train_val_target(self, train_index, test_index):
         """
