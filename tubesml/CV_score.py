@@ -101,6 +101,16 @@ class CrossValidate:
                         Relevant only if `pseudo_label=True`. For classification problems, we only train on samples
                         for which the prediction is quite certain. This parameter defines how certain must it be
 
+    :param prediction_intervals: bool, default=False.
+                        If True, it generates adaptive prediction intervals using out of residual estimation and
+                        conformal calibration. Only applicable to regression.
+
+    :param prediction_intervals_coverage: float, default=0.9.
+                        Relevant only if `conformal_intervals=True`. Target coverage probability for the prediction
+                        intervals. Must be between 0 and 1. For example, 0.9 requests intervals intended to contain
+                        approximatively 90% of unseen target values. Actual coverage is not guaranteed because
+                        calibration is based on out-of-fold predictions.
+
     :return oof: numpy array with the out of fold predictions for the entire train set.
 
     :return res_dict: A dictionary with additional results. If ``imp_coef=True``,
@@ -138,6 +148,9 @@ class CrossValidate:
         groups=None,
         pseudo_label=False,
         pseudo_label_confidence=0.95,
+        prediction_intervals=False,
+        prediction_intervals_coverage=0.9,
+        prediction_intervals_model=None,
     ):
         self.train = data.copy()
         if test is None:
@@ -166,6 +179,12 @@ class CrossValidate:
             self.train = data.drop(groups, axis=1).copy()
         self.pseudo_label = pseudo_label
         self.pseudo_label_confidence = pseudo_label_confidence
+        self.prediction_intervals = prediction_intervals
+        self.prediction_intervals_coverage = prediction_intervals_coverage
+        if prediction_intervals_model is None:
+            self.prediction_intervals_model = clone(self.estimator)
+        else:
+            self.prediction_intervals_model = prediction_intervals_model
         self._check_input()
         self._initialize_loop()
 
@@ -244,6 +263,10 @@ class CrossValidate:
             if not (self.multiclass and self.predict_proba):
                 self.result_dict["fold_predictions"] = self.pred
             self._postprocess_prediction()
+            if self.prediction_intervals:
+                train_intervals, test_intervals = self._get_prediction_intervals()
+                self.result_dict["train_intervals"] = train_intervals
+                self.result_dict["test_intervals"] = test_intervals
             return self.oof, self.final_pred, self.result_dict
 
     def _fit_predict(self, model, trn_data, trn_target, val_data, val_target, test_data, trn_weight):
@@ -302,6 +325,37 @@ class CrossValidate:
 
         return oof, pred
 
+    def _get_prediction_intervals(self):
+        # Get the residuals
+        residuals = abs(self.oof - self.target)
+
+        # Train/test data for residual model
+        residual_model_train = self.train.copy()
+        residual_model_train["prediction"] = self.oof
+        residual_model_test = self.df_test.copy()
+        residual_model_test["prediction"] = self.final_pred
+
+        # Train residual model using the same kfolds, predict on the test set.
+        cv_score = CrossValidate(
+            data=residual_model_train,
+            target=residuals,
+            test=residual_model_test,
+            estimator=self.prediction_intervals_model,
+            cv=self.cv,
+            groups=self.groups,
+            early_stopping=self.early_stopping,
+            fit_params=self.fit_params,
+        )
+        estimated_residuals, test_residuals, _ = cv_score.score()
+        estimated_residuals = np.where(estimated_residuals >= 0, estimated_residuals, 0)
+        test_residuals = np.where(test_residuals >= 0, test_residuals, 0)
+
+        # calculate calibration score per observation
+        residual_score = np.where(estimated_residuals < 0.0001, residuals / 0.0001, residuals / estimated_residuals)
+        residual_quantile = np.quantile(residual_score, self.prediction_intervals_coverage)
+
+        return estimated_residuals * residual_quantile, test_residuals * residual_quantile
+
     def _check_input(self):
         """
         Check the consistency of the input to avoid weird behaviors
@@ -316,6 +370,9 @@ class CrossValidate:
             )
         if not self.multiclass and self.class_pos is None:
             raise AttributeError("Provide a class position if it is not a multiclassification problem")
+
+        if self.prediction_intervals and not self.regression:
+            raise AttributeError("Prediction intervals are supported only for regression problems")
 
     def _initialize_loop(self):
         """

@@ -687,3 +687,46 @@ def test_pseudo_label_multiclassification(predict_proba):
                 early_stopping=True,
             )
             _, res = cv_score.score()
+
+
+def test_prediction_intervals():
+    df_r = create_data(classification=False)
+    y = df_r["target"]
+    df_1 = df_r.drop("target", axis=1)
+
+    pipe_transf = Pipeline(
+        [
+            ("fs", tml.DtypeSel(dtype="numeric")),
+            ("imp", tml.DfImputer(strategy="mean")),
+            ("poly", tml.DfPolynomial()),
+            ("sca", tml.DfScaler(method="standard")),
+            ("tarenc", tml.TargetEncoder()),
+            ("dummify", tml.Dummify()),
+            ("pca", tml.DfPCA(n_components=15)),
+        ]
+    )
+    pipe = tml.FeatureUnionDf(transformer_list=[("transf", pipe_transf)])
+
+    full_pipe = Pipeline([("pipe", pipe), ("model", LGBMRegressor(verbose=-1))])
+    kfold = KFold(n_splits=3)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=DeprecationWarning)
+            cv_score = tml.CrossValidate(
+                data=df_1,
+                target=y,
+                test=df_1,
+                estimator=full_pipe,
+                cv=kfold,
+                regression=True,
+                prediction_intervals=True,
+                early_stopping=True,
+            )
+            _, _, res = cv_score.score()
+
+    assert "test_intervals" in res.keys()
+    assert len(res["test_intervals"]) == len(df_1)
+    assert "train_intervals" in res.keys()
+    assert len(res["train_intervals"]) == len(df_1)
