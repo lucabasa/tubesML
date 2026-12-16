@@ -217,29 +217,14 @@ class CrossValidate:
                     val_target=val_target,
                     test_data=test_data,
                 )
-
-            if self.regression:
+            if self.multiclass and self.predict_proba:
                 self.oof[test_index] = oof
                 if self.df_test is not None:
                     self.pred += pred
-            elif self.multiclass:
-                if self.predict_proba:
-                    self.oof[test_index] = oof
-                    if self.df_test is not None:
-                        self.pred += pred
-                else:
-                    self.oof[test_index] = oof
-                    if self.df_test is not None:
-                        self.pred[:, n_fold] = pred
             else:
-                if self.predict_proba:
-                    self.oof[test_index] = oof
-                    if self.df_test is not None:
-                        self.pred += pred
-                else:
-                    self.oof[test_index] = oof
-                    if self.df_test is not None:
-                        self.pred[:, n_fold] = pred
+                self.oof[test_index] = oof
+                if self.df_test is not None:
+                    self.pred[:, n_fold] = pred
 
             if self.imp_coef:
                 self._fold_imp(model, trn_data, n_fold)
@@ -256,8 +241,10 @@ class CrossValidate:
             self.pred = None
             return self.oof, self.result_dict
         else:
+            if not (self.multiclass and self.predict_proba):
+                self.result_dict["fold_predictions"] = self.pred
             self._postprocess_prediction()
-            return self.oof, self.pred, self.result_dict
+            return self.oof, self.final_pred, self.result_dict
 
     def _fit_predict(self, model, trn_data, trn_target, val_data, val_target, test_data, trn_weight):
         pred = None
@@ -342,18 +329,9 @@ class CrossValidate:
 
         if self.df_test is not None:
             n = len(self.df_test)
-            if self.regression:
-                # regression → 1D
-                self.pred = np.zeros(n)
-            elif self.predict_proba:
-                # classification with predict_proba
-                if self.multiclass:
-                    self.pred = np.zeros((n, self.target.nunique()))
-                else:
-                    # binary predict_proba → 1D (probability of positive class)
-                    self.pred = np.zeros(n)
+            if self.multiclass and self.predict_proba:
+                self.pred = np.zeros((n, self.target.nunique()))
             else:
-                # classification without predict_proba → store per-fold predictions
                 self.pred = np.zeros((n, self.cv.get_n_splits()))
         else:
             self.pred = self.oof
@@ -504,10 +482,12 @@ class CrossValidate:
         If it is a classification problem and we were not predicting the probabilities, the class
         most often predicted is used. Ties are solved with a random choice.
         """
-        if self.regression or self.predict_proba:
-            self.pred /= self.cv.get_n_splits()
+        if self.multiclass and self.predict_proba:
+            self.final_pred = self.pred / self.cv.get_n_splits()
+        elif self.regression or self.predict_proba:
+            self.final_pred = self.pred.mean(axis=1)
         else:
-            self.pred = self._get_modes()
+            self.final_pred = self._get_modes()
 
     def _get_modes(self):
         rng = np.random.default_rng()
