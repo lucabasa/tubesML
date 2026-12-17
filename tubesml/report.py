@@ -65,6 +65,95 @@ def _plot_feature_predictions(fig, ax, tmp, feature):
     return fig, ax
 
 
+def eval_regression(
+    data, true_label, pred_label, res_dict=None, metric_func=None, plot=False, return_values=False, **kwargs
+):
+    """
+    Evaluate a regressor using the provided metric function and diagnostic plots.
+    The user must provide data, true label, and predictions on a holdout set.
+
+    If the result of `tml.CrossValidate` is provided in the form of `res_dict`,
+    the function reports on the prediction spread across folds
+    If prediction intervals were estimated, the function reports on them by
+    checking for coverage, both globally and per quantile of the true label.
+
+    :param data: pandas DataFrame.
+                Dataset used for plotting ``plot == True``.
+
+    :param true_label: array-like.
+                    Ground truth labels.
+
+    :param pred_label: array-like.
+                    Predicted labels.
+
+    :param res_dict: dictionary, optional.
+                    The dictionary returned by ``tml.CrossValidate.score()``. It has info about
+                    prediction spread and, optionally, prediction intervals.
+
+    :param metric_func: sklearn type metric to evaluate the predictions.
+
+    :param plot: bool, optional.
+                Controls if plotting result with ``plot_regression_predictions``.
+
+    :param return_values: bool, optional.
+            If True, a dataframe with predictions, true labels, spread, prediction intervals is returned.
+
+    :param kwargs: dict, optional.
+                    Additional keyword arguments passed to ``plot_regression_predictions``.
+
+    :return: None.
+                Prints evaluation metrics and displays plots depending on settings.
+    """
+    if metric_func is not None:
+        try:
+            eval = metric_func(y_true=true_label, y_pred=pred_label)
+        except TypeError:
+            eval = metric_func(y_true=true_label, y_score=pred_label)
+        print(f"Evaluation metric: {eval}")
+
+    if plot:
+        plot_regression_predictions(data=data, true_label=true_label, pred_label=pred_label, **kwargs)
+
+    if res_dict is not None:
+        fp = res_dict["fold_predictions"]
+        tmp = pd.DataFrame(fp, columns=[f"fold_{i + 1}" for i in range(fp.shape[1])])
+
+        df_pred = pd.DataFrame()
+
+        df_pred["prediction_spread"] = abs(tmp.max(axis=1) - tmp.min(axis=1))
+
+        if "test_intervals" in res_dict.keys():
+            df_pred["prediction_interval_size"] = res_dict["test_intervals"] * 2
+            cov = round((abs(true_label - pred_label) < res_dict["test_intervals"]).mean() * 100, 2)
+            print(f"Prediction interval coverage: {cov}")
+            df_pred = _coverage_report(df_pred, res_dict["test_intervals"], true_label, pred_label)
+
+        print(df_pred.describe())
+
+        if return_values:
+            return df_pred
+
+
+def _coverage_report(df_pred, pi, true_label, pred_label):
+    df_cov = df_pred.copy()
+    df_cov["prediction_interval"] = pi
+    df_cov["true_label"] = true_label
+    df_cov["predicted_label"] = pred_label
+    df_cov["pred_quantile"] = pd.qcut(df_cov["true_label"], q=5)
+    df_cov["coverage"] = abs(true_label - pred_label) < pi
+
+    print("Coverage report per label magnitude:")
+    print(
+        df_cov.groupby("pred_quantile")[
+            ["prediction_spread", "prediction_interval_size", "true_label", "predicted_label", "coverage"]
+        ]
+        .mean()
+        .T
+    )
+
+    return df_cov.drop(["pred_quantile", "coverage"], axis=1)
+
+
 def plot_regression_predictions(data, true_label, pred_label, hue=None, feature=None, savename=None):
     """
     Plot prediction vs true label and the distribution of both the label and the predictions.
