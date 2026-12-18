@@ -24,6 +24,7 @@ from tubesml.model_selection import make_test
 from tubesml.pca import DfPCA
 from tubesml.poly import DfPolynomial
 from tubesml.report import eval_classification
+from tubesml.report import eval_regression
 from tubesml.report import plot_classification_probs
 from tubesml.report import plot_confusion_matrix
 from tubesml.report import plot_regression_predictions
@@ -72,6 +73,7 @@ __all__ = [
     "plot_pdp",
     "plot_shap_values",
     "eval_classification",
+    "eval_regression",
     "Stacker",
     "CompareModels",
 ]
