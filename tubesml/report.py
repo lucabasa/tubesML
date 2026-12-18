@@ -139,7 +139,7 @@ def eval_regression(
             cov = round((abs(true_label - pred_label) < res_dict["test_intervals"]).mean() * 100, 2)
             if verbose:
                 print(f"Prediction interval coverage: {cov}")
-            df_pred = _coverage_report(df_pred, res_dict["test_intervals"], true_label, pred_label)
+            df_pred = _coverage_report(df_pred, res_dict["test_intervals"], true_label, pred_label, verbose)
 
         if verbose:
             print(df_pred.describe())
@@ -148,22 +148,23 @@ def eval_regression(
             return df_pred
 
 
-def _coverage_report(df_pred, pi, true_label, pred_label):
+def _coverage_report(df_pred, pi, true_label, pred_label, verbose):
     df_cov = df_pred.copy()
     df_cov["prediction_interval"] = pi
-    df_cov["true_label"] = true_label
+    df_cov["true_label"] = true_label.reset_index(drop=True)
     df_cov["predicted_label"] = pred_label
     df_cov["pred_quantile"] = pd.qcut(df_cov["true_label"], q=5)
     df_cov["coverage"] = abs(true_label - pred_label) < pi
 
-    print("Coverage report per label magnitude:")
-    print(
-        df_cov.groupby("pred_quantile")[
-            ["prediction_spread", "prediction_interval_size", "true_label", "predicted_label", "coverage"]
-        ]
-        .mean()
-        .T
-    )
+    if verbose:
+        print("Coverage report per label magnitude:")
+        print(
+            df_cov.groupby("pred_quantile")[
+                ["prediction_spread", "prediction_interval_size", "true_label", "predicted_label", "coverage"]
+            ]
+            .mean()
+            .T
+        )
 
     return df_cov.drop(["pred_quantile", "coverage"], axis=1)
 

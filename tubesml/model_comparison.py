@@ -5,7 +5,10 @@ import seaborn as sns
 from scipy.stats import ttest_rel
 from statsmodels.stats.contingency_tables import mcnemar
 
+from tubesml.report import eval_regression
 
+
+# TODO: add here comparison of predictions and interval widths for regression problems
 class CompareModels:
     """
     This class has methods to compare the results of 2 models. The user must provide the data used for
@@ -24,6 +27,11 @@ class CompareModels:
     :param metric_func: function that takes `y_true` and `y_pred` or `y_score` as input. This function calculates
         the models metric
 
+    :param res_dict_1: dictionary with the results from ``tubemsl.CrossValidate.score()``. Providing this allows for
+        comparisons of model stability, or prediction intervals.
+
+    :param res_dict_2: similar to `res_dict_1` but for model 2.
+
     :param regression: boolean, to flag is the problem is a regression problem. This determines the type of statistical
         test and plots
 
@@ -41,6 +49,8 @@ class CompareModels:
         pred_1,
         pred_2,
         metric_func,
+        res_dict_1=None,
+        res_dict_2=None,
         regression=True,
         probabilities=True,
         kfold=None,
@@ -54,7 +64,42 @@ class CompareModels:
         self.pred_2 = pred_2
         self.kfold = kfold
 
+        self.res_dict_1 = res_dict_1
+        self.res_dict_2 = res_dict_2
+
         self.pred_df = pd.DataFrame({"True Value": true_label, "Model 1": pred_1, "Model 2": pred_2})
+
+        if res_dict_1 is not None and res_dict_2 is not None and regression:
+            if "test_intervals" in res_dict_1.keys():
+                self.prediction_intervals = True
+            else:
+                self.prediction_intervals = False
+            res_1 = eval_regression(
+                data=data,
+                true_label=true_label,
+                pred_label=pred_2,
+                res_dict=res_dict_1,
+                return_values=True,
+                verbose=False,
+                plot=False,
+            )
+            res_2 = eval_regression(
+                data=data,
+                true_label=true_label,
+                pred_label=pred_2,
+                res_dict=res_dict_2,
+                return_values=True,
+                verbose=False,
+                plot=False,
+            )
+            res_1.columns = [f"{c}_model_1" for c in res_1.columns]
+            res_2.columns = [f"{c}_model_2" for c in res_2.columns]
+
+            self.interval_df = pd.concat([res_1, res_2], axis=1)
+
+            self.interval_df["target_quantile"] = pd.qcut(
+                self.interval_df["true_label_model_1"], q=5, labels=[f"{(i + 1) * 20}" for i in range(5)]
+            )
 
     def compare_metrics(self):
         """
@@ -203,3 +248,87 @@ class CompareModels:
         ax.set_yticklabels(["Yes", "No"], fontsize=12)
         ax.set_title("Models agreement")
         return ax
+
+    def compare_model_stability(self):
+        """
+        Compares the width of the predictions made from each fold, both globally and per target quantile
+        """
+        fig, ax = plt.subplots(1, 2, figsize=(15, 5))
+
+        fig.suptitle("Model stability")
+
+        tmp = self.interval_df[["target_quantile", "prediction_spread_model_1", "prediction_spread_model_2"]].copy()
+
+        tmp.columns = ["target_quantile", "Model 1", "Model 2"]
+
+        self._plot_interval_comparison(data=tmp, ax=ax)
+
+    def compare_prediction_intervals(self):
+        """
+        Compare the width and coverage of the prediction invervals, both globally and per target quantile
+        """
+        if self.prediction_intervals:
+            fig, ax = plt.subplots(1, 2, figsize=(15, 5))
+
+            fig.suptitle("Prediction intervals")
+
+            tmp = self.interval_df[
+                ["target_quantile", "prediction_interval_size_model_1", "prediction_interval_size_model_2"]
+            ].copy()
+
+            tmp.columns = ["target_quantile", "Model 1", "Model 2"]
+
+            self._plot_interval_comparison(data=tmp, ax=ax)
+
+            tmp = self.interval_df.copy()
+
+            fig, ax = plt.subplots(1, 2, figsize=(15, 5))
+
+            fig.suptitle("Prediction intervals coverage")
+
+            tmp = self.interval_df.copy()
+
+            tmp["Model 1"] = (
+                abs(tmp["true_label_model_1"] - tmp["predicted_label_model_1"])
+                < tmp["prediction_interval_size_model_1"]
+            )
+            tmp["Model 2"] = (
+                abs(tmp["true_label_model_2"] - tmp["predicted_label_model_2"])
+                < tmp["prediction_interval_size_model_2"]
+            )
+
+            tmp[["Model 1", "Model 2"]].mean().plot(kind="bar", ax=ax[0])
+
+            ax[0].set_xticklabels(["Model 1", "Model 2"], rotation=0)
+
+            tmp.groupby("target_quantile")[["Model 1", "Model 2"]].mean().plot(kind="bar", ax=ax[1])
+
+            ax[1].set_xticklabels(ax[1].get_xticklabels(), rotation=0)
+            ax[1].set_xlabel("")
+            ax[1].legend(loc="lower right")
+
+            plt.show()
+
+    def _plot_interval_comparison(self, data, ax):
+        stds = data[["Model 1", "Model 2"]].std()
+
+        data[["Model 1", "Model 2"]].mean().plot(kind="bar", ax=ax[0], yerr=stds, capsize=5)
+
+        ax[0].set_xticklabels(["Model 1", "Model 2"], rotation=0)
+
+        grouped_means = data.groupby("target_quantile")[["Model 1", "Model 2"]].mean()
+        grouped_stds = data.groupby("target_quantile")[["Model 1", "Model 2"]].std()
+
+        original_labels = grouped_means.index
+        x_positions = np.arange(len(grouped_means.index))
+
+        for i, model in enumerate(grouped_means.columns):
+            # Use numeric positions instead of categorical
+            bar_positions = x_positions + (i * 0.35 - 0.175)
+            ax[1].bar(bar_positions, grouped_means[model], yerr=grouped_stds[model], label=model, capsize=5, width=0.35)
+
+        ax[1].set_xticks(x_positions)
+        ax[1].set_xticklabels(original_labels)
+        ax[1].legend()
+
+        plt.show()
