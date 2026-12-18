@@ -66,7 +66,15 @@ def _plot_feature_predictions(fig, ax, tmp, feature):
 
 
 def eval_regression(
-    data, true_label, pred_label, res_dict=None, metric_func=None, plot=False, return_values=False, **kwargs
+    data,
+    true_label,
+    pred_label,
+    res_dict=None,
+    metric_func=None,
+    plot=False,
+    return_values=False,
+    verbose=True,
+    **kwargs,
 ):
     """
     Evaluate a regressor using the provided metric function and diagnostic plots.
@@ -98,6 +106,8 @@ def eval_regression(
     :param return_values: bool, optional.
             If True, a dataframe with predictions, true labels, spread, prediction intervals is returned.
 
+    :param verbose: bool, if True, the results are printed out.
+
     :param kwargs: dict, optional.
                     Additional keyword arguments passed to ``plot_regression_predictions``.
 
@@ -109,7 +119,9 @@ def eval_regression(
             eval = metric_func(y_true=true_label, y_pred=pred_label)
         except TypeError:
             eval = metric_func(y_true=true_label, y_score=pred_label)
-        print(f"Evaluation metric: {eval}")
+
+        if verbose:
+            print(f"Evaluation metric: {eval}")
 
     if plot:
         plot_regression_predictions(data=data, true_label=true_label, pred_label=pred_label, **kwargs)
@@ -125,10 +137,12 @@ def eval_regression(
         if "test_intervals" in res_dict.keys():
             df_pred["prediction_interval_size"] = res_dict["test_intervals"] * 2
             cov = round((abs(true_label - pred_label) < res_dict["test_intervals"]).mean() * 100, 2)
-            print(f"Prediction interval coverage: {cov}")
+            if verbose:
+                print(f"Prediction interval coverage: {cov}")
             df_pred = _coverage_report(df_pred, res_dict["test_intervals"], true_label, pred_label)
 
-        print(df_pred.describe())
+        if verbose:
+            print(df_pred.describe())
 
         if return_values:
             return df_pred
