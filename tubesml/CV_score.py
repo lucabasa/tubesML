@@ -7,6 +7,7 @@ from tubesml.base import BaseTransformer
 from tubesml.model_inspection import get_coef
 from tubesml.model_inspection import get_feature_importance
 from tubesml.model_inspection import get_pdp
+from tubesml.probability_calibration import calibrate_probabilities
 from tubesml.shap_values import get_shap_importance
 from tubesml.shap_values import get_shap_values
 
@@ -111,6 +112,14 @@ class CrossValidate:
                         approximatively 90% of unseen target values. Actual coverage is not guaranteed because
                         calibration is based on out-of-fold predictions.
 
+    :param calibrate_probabilities: bool, default=False.
+                        If True, it uses ``tml.probability_calibration.calibrate_probabilities`` to return calibrated
+                        probabilities using the method specified in `calibration_method`. The uncalibrated probabilities
+                        will be available in `res_dict`
+
+    :param calibration_method: string, default=platt.
+                        Which calibration method to use in ``tml.probability_calibration.calibrate_probabilities``
+
     :return oof: numpy array with the out of fold predictions for the entire train set.
 
     :return res_dict: A dictionary with additional results. If ``imp_coef=True``,
@@ -151,6 +160,8 @@ class CrossValidate:
         prediction_intervals=False,
         prediction_intervals_coverage=0.9,
         prediction_intervals_model=None,
+        calibrate_probabilities=False,
+        calibration_method="platt",
     ):
         self.train = data.copy()
         if test is None:
@@ -185,6 +196,8 @@ class CrossValidate:
             self.prediction_intervals_model = clone(self.estimator)
         else:
             self.prediction_intervals_model = prediction_intervals_model
+        self.calibrate_probabilities = calibrate_probabilities
+        self.calibration_method = calibration_method
         self._check_input()
         self._initialize_loop()
 
@@ -262,6 +275,13 @@ class CrossValidate:
         else:
             if not (self.multiclass and self.predict_proba):
                 self.result_dict["fold_predictions"] = self.pred
+            if self.calibrate_probabilities:
+                self.result_dict["uncalibrated_probabilities"] = self.pred
+                calibrated_prob = calibrate_probabilities(
+                    true_labels=self.target, oof_prob=self.oof, pred_prob=self.pred
+                )
+                self.result_dict["fold_predictions"] = self.pred
+                self.pred = calibrated_prob
             self._postprocess_prediction()
             if self.prediction_intervals:
                 train_intervals, test_intervals = self._get_prediction_intervals()
@@ -373,6 +393,12 @@ class CrossValidate:
 
         if self.prediction_intervals and not self.regression:
             raise AttributeError("Prediction intervals are supported only for regression problems")
+
+        if (self.regression and self.calibrate_probabilities) or (self.multiclass and self.calibrate_probabilities):
+            raise AttributeError("Probability calibration possible only for binary classification problems")
+
+        if self.calibrate_probabilities and not self.predict_proba:
+            raise AttributeError("Probability calibration possible only with `predict_proba`")
 
     def _initialize_loop(self):
         """

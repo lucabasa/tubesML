@@ -23,6 +23,10 @@ from tubesml.model_selection import grid_search
 from tubesml.model_selection import make_test
 from tubesml.pca import DfPCA
 from tubesml.poly import DfPolynomial
+from tubesml.probability_calibration import BetaCalibrator
+from tubesml.probability_calibration import calibrate_probabilities
+from tubesml.probability_calibration import IsotonicCalibrator
+from tubesml.probability_calibration import PlattCalibrator
 from tubesml.report import eval_classification
 from tubesml.report import eval_regression
 from tubesml.report import plot_classification_probs
@@ -76,4 +80,8 @@ __all__ = [
     "eval_regression",
     "Stacker",
     "CompareModels",
+    "calibrate_probabilities",
+    "BetaCalibrator",
+    "IsotonicCalibrator",
+    "PlattCalibrator",
 ]

@@ -8,7 +8,6 @@ from statsmodels.stats.contingency_tables import mcnemar
 from tubesml.report import eval_regression
 
 
-# TODO: add here comparison of predictions and interval widths for regression problems
 class CompareModels:
     """
     This class has methods to compare the results of 2 models. The user must provide the data used for
