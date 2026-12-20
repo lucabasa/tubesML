@@ -7,6 +7,7 @@ from tubesml.base import BaseTransformer
 from tubesml.model_inspection import get_coef
 from tubesml.model_inspection import get_feature_importance
 from tubesml.model_inspection import get_pdp
+from tubesml.probability_calibration import calibrate_probabilities
 from tubesml.shap_values import get_shap_importance
 from tubesml.shap_values import get_shap_values
 
@@ -151,6 +152,8 @@ class CrossValidate:
         prediction_intervals=False,
         prediction_intervals_coverage=0.9,
         prediction_intervals_model=None,
+        calibrate_probabilities=False,
+        calibration_method="platt",
     ):
         self.train = data.copy()
         if test is None:
@@ -185,6 +188,8 @@ class CrossValidate:
             self.prediction_intervals_model = clone(self.estimator)
         else:
             self.prediction_intervals_model = prediction_intervals_model
+        self.calibrate_probabilities = calibrate_probabilities
+        self.calibration_method = calibration_method
         self._check_input()
         self._initialize_loop()
 
@@ -262,6 +267,11 @@ class CrossValidate:
         else:
             if not (self.multiclass and self.predict_proba):
                 self.result_dict["fold_predictions"] = self.pred
+            if self.calibrate_probabilities:
+                calibrated_prob = calibrate_probabilities(
+                    true_labels=self.target, oof_prob=self.oof, pred_prob=self.pred
+                )
+                self.pred = calibrated_prob
             self._postprocess_prediction()
             if self.prediction_intervals:
                 train_intervals, test_intervals = self._get_prediction_intervals()
@@ -373,6 +383,12 @@ class CrossValidate:
 
         if self.prediction_intervals and not self.regression:
             raise AttributeError("Prediction intervals are supported only for regression problems")
+
+        if self.regression and self.calibrate_probabilities or self.multiclass:
+            raise AttributeError("Probability calibration possible only for binary classification problems")
+
+        if self.calibrate_probabilities and not self.predict_proba:
+            raise AttributeError("Probability calibration possible only with `predict_proba`")
 
     def _initialize_loop(self):
         """
