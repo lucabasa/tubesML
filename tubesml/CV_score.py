@@ -112,6 +112,14 @@ class CrossValidate:
                         approximatively 90% of unseen target values. Actual coverage is not guaranteed because
                         calibration is based on out-of-fold predictions.
 
+    :param calibrate_probabilities: bool, default=False.
+                        If True, it uses ``tml.probability_calibration.calibrate_probabilities`` to return calibrated
+                        probabilities using the method specified in `calibration_method`. The uncalibrated probabilities
+                        will be available in `res_dict`
+
+    :param calibration_method: string, default=platt.
+                        Which calibration method to use in ``tml.probability_calibration.calibrate_probabilities``
+
     :return oof: numpy array with the out of fold predictions for the entire train set.
 
     :return res_dict: A dictionary with additional results. If ``imp_coef=True``,
