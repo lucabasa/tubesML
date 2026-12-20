@@ -426,6 +426,7 @@ def eval_classification(
     metric_func=None,
     verbose=True,
     res_dict=None,
+    calibration_bins="root_cube",
     **kwargs,
 ):
     """
@@ -495,6 +496,9 @@ def eval_classification(
                     mean across folds is compared against the calibrated
                     probabilities in the calibration plot.
 
+    :param calibration_bins: str or int, optional.
+            To be passed as n_bins to sklearn calibration curve.
+
     :param kwargs: dict, optional.
                 Additional keyword arguments passed to
                 ``plot_classification_probs`` when ``proba=True``.
@@ -549,11 +553,12 @@ def eval_classification(
                 y_true=true_label,
                 predictions=pred_label,
                 uncalibrated=uncalibrated.mean(axis=1) if uncalibrated is not None else None,
+                n_bins=calibration_bins,
             )
 
     else:
         if plot and proba:
-            plot_calibration(y_true=true_label, predictions=pred_label)
+            plot_calibration(y_true=true_label, predictions=pred_label, n_bins=calibration_bins)
 
 
 def plot_calibration(y_true, predictions, uncalibrated=None, n_bins="cube_root"):
