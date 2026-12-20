@@ -29,12 +29,14 @@ def get_shap_values(data, model, sample=700, class_pos=1, check_additivity=True)
 
     data = data.copy().astype({col: data[col].to_numpy().dtype for col in data})
 
+    n_samples = min(sample, len(data))
+    data = data.sample(n_samples)
+
     if isinstance(model, (xgb.XGBClassifier, xgb.XGBRegressor, xgb.Booster)):
         expl = shap.TreeExplainer(model, feature_perturbation="tree_path_dependent")
     else:
-        expl = shap.Explainer(model, data)
-
-    n_samples = min(sample, len(data))
+        masker = shap.maskers.Independent(data, max_samples=n_samples)
+        expl = shap.Explainer(model, masker)
 
     try:
         shap_values = expl(data.sample(n_samples), check_additivity=check_additivity)
