@@ -26,6 +26,7 @@ The package contains also several methods to inspect the models and its predicti
    report
    models
    error_analysis
+   probability_calibration
 
 
 Indices and tables

@@ -15,7 +15,7 @@ PROJECT_URLS = {
     "Source Code": "https://github.com/lucabasa/tubesML",
 }
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 PYTHON_REQUIRES = ">=3.10"
 INSTALL_REQUIRES = [
     "kneed==0.8.5",
