@@ -268,9 +268,11 @@ class CrossValidate:
             if not (self.multiclass and self.predict_proba):
                 self.result_dict["fold_predictions"] = self.pred
             if self.calibrate_probabilities:
+                self.result_dict["uncalibrated_probabilities"] = self.pred
                 calibrated_prob = calibrate_probabilities(
                     true_labels=self.target, oof_prob=self.oof, pred_prob=self.pred
                 )
+                self.result_dict["fold_predictions"] = self.pred
                 self.pred = calibrated_prob
             self._postprocess_prediction()
             if self.prediction_intervals:
@@ -384,7 +386,7 @@ class CrossValidate:
         if self.prediction_intervals and not self.regression:
             raise AttributeError("Prediction intervals are supported only for regression problems")
 
-        if self.regression and self.calibrate_probabilities or self.multiclass:
+        if (self.regression and self.calibrate_probabilities) or (self.multiclass and self.calibrate_probabilities):
             raise AttributeError("Probability calibration possible only for binary classification problems")
 
         if self.calibrate_probabilities and not self.predict_proba:

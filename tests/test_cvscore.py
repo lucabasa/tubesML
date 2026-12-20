@@ -730,3 +730,38 @@ def test_prediction_intervals():
     assert len(res["test_intervals"]) == len(df_1)
     assert "train_intervals" in res.keys()
     assert len(res["train_intervals"]) == len(df_1)
+
+
+@pytest.mark.parametrize("method", ["beta", "isotonic", "platt"])
+def test_probability_calibration(method):
+    y = df["target"]
+    df_1 = df.drop("target", axis=1)
+
+    pipe_transf = Pipeline(
+        [
+            ("fs", tml.DtypeSel(dtype="numeric")),
+            ("imp", tml.DfImputer(strategy="mean")),
+            ("poly", tml.DfPolynomial()),
+            ("sca", tml.DfScaler(method="standard")),
+            ("tarenc", tml.TargetEncoder()),
+            ("dummify", tml.Dummify()),
+            ("pca", tml.DfPCA(n_components=15)),
+        ]
+    )
+    pipe = tml.FeatureUnionDf(transformer_list=[("transf", pipe_transf)])
+
+    full_pipe = Pipeline([("pipe", pipe), ("model", LGBMClassifier(verbose=-1))])
+    kfold = KFold(n_splits=3)
+    cv_score = tml.CrossValidate(
+        data=df_1,
+        target=y,
+        test=df_1,
+        estimator=full_pipe,
+        cv=kfold,
+        regression=False,
+        calibrate_probabilities=True,
+        calibration_method=method,
+        predict_proba=True,
+        early_stopping=True,
+    )
+    _, _, res = cv_score.score()
