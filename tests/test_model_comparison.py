@@ -78,7 +78,6 @@ def test_regression_metrics_comparison(_):
         pred_1=res_1_r,
         pred_2=res_2_r,
         metric_func=mean_squared_error,
-        kfold=kfold,
         regression=True,
         probabilities=False,
     )
@@ -101,7 +100,6 @@ def test_classification_metrics_comparison(_):
         pred_1=res_1_c,
         pred_2=res_2_c,
         metric_func=accuracy_score,
-        kfold=kfold,
         regression=False,
         probabilities=False,
     )
@@ -124,7 +122,6 @@ def test_classification_metrics_comparison_probabilities(_):
         pred_1=res_1_c_p,
         pred_2=res_2_c_p,
         metric_func=roc_auc_score,
-        kfold=kfold,
         regression=False,
         probabilities=True,
     )
@@ -147,7 +144,6 @@ def test_regression_prediction_comparison(_):
         pred_1=res_1_r,
         pred_2=res_2_r,
         metric_func=mean_squared_error,
-        kfold=kfold,
         regression=True,
         probabilities=False,
     )
@@ -166,7 +162,6 @@ def test_classification_prediction_comparison(_):
         pred_1=res_1_c,
         pred_2=res_2_c,
         metric_func=accuracy_score,
-        kfold=kfold,
         regression=False,
         probabilities=False,
     )
@@ -185,7 +180,6 @@ def test_classification_prediction_comparison_probabilities(_):
         pred_1=res_1_c_p,
         pred_2=res_2_c_p,
         metric_func=roc_auc_score,
-        kfold=kfold,
         regression=False,
         probabilities=True,
     )
@@ -204,7 +198,6 @@ def test_regression_stat_significance(_):
         pred_1=res_1_r,
         pred_2=res_2_r,
         metric_func=mean_squared_error,
-        kfold=kfold,
         regression=True,
         probabilities=False,
     )
@@ -222,7 +215,6 @@ def test_regression_stat_significance_nokfold(_):
         pred_1=res_1_r,
         pred_2=res_2_r,
         metric_func=mean_squared_error,
-        kfold=None,
         regression=True,
         probabilities=False,
     )

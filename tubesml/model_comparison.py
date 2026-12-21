@@ -1,44 +1,51 @@
+import inspect
+import warnings
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
 from scipy.stats import ttest_rel
+from sklearn.calibration import calibration_curve
+from sklearn.metrics import brier_score_loss
+from sklearn.metrics import log_loss
 from statsmodels.stats.contingency_tables import mcnemar
-
-from tubesml.report import eval_regression
 
 
 class CompareModels:
     """
-    This class has methods to compare the results of 2 models. The user must provide the data used for
-    the predictions, the true label, and the predictions of both models on said data. The comparison is done
-    based on a (user provided) metric function, statistical significance tests, and visual comparison of the
-    predictions
+    Compare predictions from two models on the same evaluation dataset.
 
-    :param data: pandas DataFrame with the data used to create the predictions of both models
+    Supports regression, binary classification, probability evaluation,
+    statistical significance testing, model stability comparisons,
+    and regression prediction interval evaluation.
 
-    :param true_label: pandas Series with the true label
+    :param data: Feature data corresponding to the evaluation observations.
+    :type data: pandas.DataFrame
+    :param true_label: Observed target values.
+    :type true_label: array-like
+    :param pred_1: Predictions from Model 1.
+    :type pred_1: array-like
+    :param pred_2: Predictions from Model 2.
+    :type pred_2: array-like
+    :param metric_func: Function used to evaluate model performance.
+    :type metric_func: callable
+    :param res_dict_1: Optional results dictionary from Model 1's CrossValidate.
+    :type res_dict_1: dict or None
+    :param res_dict_2: Optional results dictionary from Model 2's CrossValidate.
+    :type res_dict_2: dict or None
+    :param regression: Whether the problem is regression.
+    :type regression: bool
+    :param probabilities: Whether classification predictions are probabilities.
+    :type probabilities: bool
 
-    :param pred_1: pandas Series with the predictions of the first model
+    :raises ValueError: If input lengths or prediction values are invalid.
 
-    :param pred_2: pandas Series with the predictions of the second model
+    .. note::
+        Statistical inference assumes independent evaluation observations.
+        Tests on OOF predictions should be considered exploratory.
 
-    :param metric_func: function that takes `y_true` and `y_pred` or `y_score` as input. This function calculates
-        the models metric
-
-    :param res_dict_1: dictionary with the results from ``tubemsl.CrossValidate.score()``. Providing this allows for
-        comparisons of model stability, or prediction intervals.
-
-    :param res_dict_2: similar to `res_dict_1` but for model 2.
-
-    :param regression: boolean, to flag is the problem is a regression problem. This determines the type of statistical
-        test and plots
-
-    :param probabilities: boolean, to flag if the predictions are in the form of probabilities. Relevant only if
-        `regression` is False
-
-    :param kfold: kfold object used to produce the prediction, if any. If the regression predictions were made with
-        kfold, we strongly recommend providing this for a meaningful test.
+        Prediction intervals must be provided as calibrated half-widths.
     """
 
     def __init__(
@@ -52,282 +59,768 @@ class CompareModels:
         res_dict_2=None,
         regression=True,
         probabilities=True,
-        kfold=None,
     ):
         self.data = data
-        self.true_label = true_label
+        self.true_label = np.asarray(true_label).ravel()
+        self.pred_1 = np.asarray(pred_1).ravel()
+        self.pred_2 = np.asarray(pred_2).ravel()
+
         self.metric_func = metric_func
         self.regression = regression
-        self.probabilities = probabilities
-        self.pred_1 = pred_1
-        self.pred_2 = pred_2
-        self.kfold = kfold
+        self.probabilities = probabilities if not regression else False
 
-        self.res_dict_1 = res_dict_1
-        self.res_dict_2 = res_dict_2
+        self.res_dict_1 = res_dict_1 or {}
+        self.res_dict_2 = res_dict_2 or {}
 
-        self.pred_df = pd.DataFrame({"True Value": true_label, "Model 1": pred_1, "Model 2": pred_2})
+        self._check_input()
 
-        if res_dict_1 is not None and res_dict_2 is not None and regression:
-            if "test_intervals" in res_dict_1.keys():
-                self.prediction_intervals = True
-            else:
-                self.prediction_intervals = False
-            res_1 = eval_regression(
-                data=data,
-                true_label=true_label,
-                pred_label=pred_2,
-                res_dict=res_dict_1,
-                return_values=True,
-                verbose=False,
-                plot=False,
-            )
-            res_2 = eval_regression(
-                data=data,
-                true_label=true_label,
-                pred_label=pred_2,
-                res_dict=res_dict_2,
-                return_values=True,
-                verbose=False,
-                plot=False,
-            )
-            res_1.columns = [f"{c}_model_1" for c in res_1.columns]
-            res_2.columns = [f"{c}_model_2" for c in res_2.columns]
+        self.pred_df = pd.DataFrame(
+            {
+                "True Value": self.true_label,
+                "Model 1": self.pred_1,
+                "Model 2": self.pred_2,
+            }
+        )
 
-            self.interval_df = pd.concat([res_1, res_2], axis=1)
+        self.prediction_intervals = all("test_intervals" in d for d in (self.res_dict_1, self.res_dict_2))
 
-            self.interval_df["target_quantile"] = pd.qcut(
-                self.interval_df["true_label_model_1"], q=5, labels=[f"{(i + 1) * 20}" for i in range(5)]
-            )
+        self.interval_df = self._build_interval_df()
 
-    def compare_metrics(self):
+    def _check_input(self):
         """
-        Calculates the provided metric for both models and produces a plot to compare them visually
+        Validate prediction lengths, missing values, and probability ranges.
+
+        :raises ValueError: If inputs are inconsistent or invalid.
         """
-        _, ax = plt.subplots(1, 1, figsize=(15, 5))
+        n = len(self.true_label)
 
-        try:
-            eval_1 = self.metric_func(y_true=self.true_label, y_pred=self.pred_1)
-            eval_2 = self.metric_func(y_true=self.true_label, y_pred=self.pred_2)
-        except TypeError:
-            eval_1 = self.metric_func(y_true=self.true_label, y_score=self.pred_1)
-            eval_2 = self.metric_func(y_true=self.true_label, y_score=self.pred_2)
-        diff = round(((eval_1 - eval_2) / eval_1) * 100, 3)
-        if diff > 0:
-            adj = "bigger"
-        else:
-            adj = "smaller"
-        metric_comp = pd.DataFrame({"Model": ["Model 1", "Model 2"], "Metric": [eval_1, eval_2]}).set_index("Model")
-        ax = metric_comp["Metric"].plot(kind="bar", rot=0)
-        ax.bar_label(ax.containers[0])
-        ax.set_title(f"Model 1 metric is {diff}% {adj} than model 2")
+        if n == 0 or any(len(x) != n for x in (self.data, self.pred_1, self.pred_2)):
+            raise ValueError("Data, labels and predictions must have the same nonzero length.")
 
-        plt.show()
-
-    def compare_predictions(self, error_margin=0.05):
-        """
-        Visual comparison of the model predictions. For a regression problem, the comparison is done via
-        a scatter plot of the 2 sets of prediction and via a confusion matrix. The conflusion matrix is showing
-        the combinations of prediction that are 'correct'. A correct prediction is defined as one with a
-        percentage error below the provided `error_margin`.
-
-        For a classification problem, if the predictions are probabilities, the result is the same as for a
-        regression problem. Othewise, only a confusion matrix of the 2 models correct classifications is shown.
-
-        :param error_margin: float, the margin of error to consider a prediction correct.
-        """
-        if self.regression:
-            _, ax = plt.subplots(1, 2, figsize=(15, 5))
-            self._regression_predictions(error_margin, ax)
-        else:
-            if self.probabilities:
-                _, ax = plt.subplots(1, 2, figsize=(15, 5))
-                self._regression_predictions(error_margin, ax)
-            else:
-                _, ax = plt.subplots(1, 1, figsize=(10, 5))
-                self._classification_predictions(ax)
-
-    def _regression_predictions(self, error_margin, ax):
-        df = self.pred_df.copy()
-        if self.probabilities:
-            df["M1_right"] = np.where((abs(df["True Value"] - df["Model 1"]) < error_margin), 1, 0)
-            df["M2_right"] = np.where(abs((df["True Value"] - df["Model 2"]) < error_margin), 1, 0)
-        else:
-            df["M1_right"] = np.where((abs((df["True Value"] - df["Model 1"]) / df["True Value"]) < error_margin), 1, 0)
-            df["M2_right"] = np.where((abs((df["True Value"] - df["Model 2"]) / df["True Value"]) < error_margin), 1, 0)
-
-        both_righ = ((df["M1_right"] == 1) & (df["M2_right"] == 1)).mean()
-        one_right = ((df["M1_right"] == 1) & (df["M2_right"] == 0)).mean()
-        two_right = ((df["M1_right"] == 0) & (df["M2_right"] == 1)).mean()
-        both_wrong = ((df["M1_right"] == 0) & (df["M2_right"] == 0)).mean()
-
-        cm = np.array([[two_right, both_righ], [both_wrong, one_right]])
-
-        sns.heatmap(cm, ax=ax[0], annot=True, fmt=".2%", annot_kws={"size": 15}, linewidths=0.5, cmap="coolwarm")
-        ax[0] = self._plot_labels(ax[0])
-
-        self.pred_df.plot.scatter(x="Model 1", y="Model 2", ax=ax[1])
-        ax[1].set_title("Prediction comparion")
-        plt.show()
-
-    def _classification_predictions(self, ax):
-        df = self.pred_df.copy()
-        df["M1_right"] = np.where(df["True Value"] == df["Model 1"], 1, 0)
-        df["M2_right"] = np.where(df["True Value"] == df["Model 2"], 1, 0)
-
-        both_righ = ((df["M1_right"] == 1) & (df["M2_right"] == 1)).mean()
-        one_right = ((df["M1_right"] == 1) & (df["M2_right"] == 0)).mean()
-        two_right = ((df["M1_right"] == 0) & (df["M2_right"] == 1)).mean()
-        both_wrong = ((df["M1_right"] == 0) & (df["M2_right"] == 0)).mean()
-
-        cm = np.array([[two_right, both_righ], [both_wrong, one_right]])
-
-        sns.heatmap(cm, ax=ax, annot=True, fmt=".2%", annot_kws={"size": 15}, linewidths=0.5, cmap="coolwarm")
-        ax = self._plot_labels(ax)
-        plt.show()
-
-    def statistical_significance(self, error_margin=0.49):
-        """
-        Performs a statistical test to see if the differences between the 2 models are statistically significant.
-        For regression problems, the test is a paired t-test on the losses of each model.
-        If the predictions were produced via a Kfold process, we must perform the test on each fold in order to
-        compare samples that are fairly independend. Subsequently, we can compare the mean losses of each fold
-        via another paired t-test. Generally speaking, the results will be in agreement, but keep in mind that
-        repeated statistical tests increase the probability of false positive.
-
-        For classification problems, the test is the Mcnemar on the contingency table of the 2 models, showing how
-        many predictions were correct from both models, and how many are misclassified by either or both models.
-        If the predictions were probabilities, we consider an `error_margin` to define a correct prediction
-
-        :param error_margin: float, margin of error for probability predictions.
-        """
-        loss_folds_1 = []
-        loss_folds_2 = []
+        for x in (self.true_label, self.pred_1, self.pred_2):
+            if pd.isna(x).any():
+                raise ValueError("Missing values are not supported.")
 
         if self.regression:
-            if self.kfold is not None:
-                for n_fold, (_, test_index) in enumerate(self.kfold.split(self.true_label.values)):
-                    mod_1 = self.pred_1[test_index]
-                    mod_2 = self.pred_2[test_index]
-                    tar = self.true_label[test_index]
+            for x in (self.true_label, self.pred_1, self.pred_2):
+                if not np.issubdtype(x.dtype, np.number):
+                    raise ValueError("Regression inputs must be numeric.")
+                if not np.all(np.isfinite(x)):
+                    raise ValueError("Regression inputs must be finite.")
 
-                    loss_1 = (tar - mod_1) ** 2
-                    loss_2 = (tar - mod_2) ** 2
-                    result = ttest_rel(loss_1, loss_2)
-                    print(
-                        f"Fold {n_fold + 1} - statistic={round(result.statistic, 3)}, p-value={round(result.pvalue, 3)}"
+        if not self.regression and self.probabilities:
+            if not np.all(np.isin(self.true_label, [0, 1])):
+                raise ValueError("Probability comparisons require binary labels 0 and 1.")
+
+            for p in (self.pred_1, self.pred_2):
+                if not np.all(np.isfinite(p)) or np.any((p < 0) | (p > 1)):
+                    raise ValueError("Probabilities must be finite and between 0 and 1.")
+
+    def _build_interval_df(self):
+        """
+        Prepare model stability and prediction interval information.
+
+        :return: DataFrame containing predictions and optional uncertainty estimates.
+        :rtype: pandas.DataFrame
+        """
+        df = pd.DataFrame(
+            {
+                "true_label": self.true_label,
+                "predicted_label_model_1": self.pred_1,
+                "predicted_label_model_2": self.pred_2,
+            }
+        )
+
+        if self.regression:
+            ranks = pd.Series(self.true_label).rank(method="first")
+
+            df["target_quantile"] = (
+                pd.qcut(
+                    ranks,
+                    q=min(5, len(df)),
+                    labels=False,
+                )
+                + 1
+            )
+
+        for i, res_dict in enumerate(
+            (self.res_dict_1, self.res_dict_2),
+            start=1,
+        ):
+            if "fold_predictions" in res_dict:
+                folds = np.asarray(
+                    res_dict["fold_predictions"],
+                    dtype=float,
+                )
+
+                if folds.ndim != 2 or folds.shape[0] != len(df):
+                    raise ValueError("fold_predictions must have shape " "(n_samples, n_folds).")
+
+                if not np.all(np.isfinite(folds)):
+                    raise ValueError("Fold predictions must be finite.")
+
+                df[f"prediction_spread_model_{i}"] = np.ptp(
+                    folds,
+                    axis=1,
+                )
+
+            if "test_intervals" in res_dict:
+                widths = np.asarray(
+                    res_dict["test_intervals"],
+                    dtype=float,
+                )
+
+                if widths.shape != (len(df),) or not np.all(np.isfinite(widths)) or np.any(widths < 0):
+                    raise ValueError(
+                        "test_intervals must contain one finite, " "nonnegative half-width per observation."
                     )
 
-                    loss_folds_1.append(np.mean(loss_1))
-                    loss_folds_2.append(np.mean(loss_2))
+                df[f"prediction_interval_half_width_model_{i}"] = widths
 
-                result = ttest_rel(loss_folds_1, loss_folds_2)
-                print(f"Across Folds - statistic={round(result.statistic, 3)}, p-value={round(result.pvalue, 3)}")
+        return df
+
+    def compare_metrics(self, greater_is_better=None, plot=True):
+        """
+        Calculate and optionally plot the selected metric for both models.
+
+        :param greater_is_better: Whether larger metric values indicate better performance.
+        :type greater_is_better: bool or None
+        :param plot: Whether to display a bar chart.
+        :type plot: bool
+
+        :return: Metric values for both models.
+        :rtype: pandas.Series
+        """
+
+        def evaluate(pred):
+            try:
+                signature = inspect.signature(self.metric_func)
+
+                key = (
+                    "y_score"
+                    if "y_score" in signature.parameters and "y_pred" not in signature.parameters
+                    else "y_pred"
+                )
+
+                return float(
+                    self.metric_func(
+                        y_true=self.true_label,
+                        **{key: pred},
+                    )
+                )
+            except (TypeError, ValueError):
+                return float(self.metric_func(self.true_label, pred))
+
+        score_1 = evaluate(self.pred_1)
+        score_2 = evaluate(self.pred_2)
+
+        result = pd.Series(
+            {
+                "Model 1": score_1,
+                "Model 2": score_2,
+            },
+            name="metric",
+        )
+
+        if plot:
+            fig, ax = plt.subplots(figsize=(8, 4))
+
+            result.plot.bar(ax=ax, rot=0)
+
+            difference = score_1 - score_2
+
+            title = f"Model 1 - Model 2 = {difference:.4g}"
+
+            if greater_is_better is not None:
+                if score_1 == score_2:
+                    winner = "Tie"
+                elif (score_1 > score_2) == greater_is_better:
+                    winner = "Model 1"
+                else:
+                    winner = "Model 2"
+
+                title += f" | Better: {winner}"
+
+            ax.set_title(title)
+            ax.set_ylabel(getattr(self.metric_func, "__name__", "Metric"))
+
+            fig.tight_layout()
+            plt.show()
+
+        return result
+
+    def _correct(self, threshold=0.5):
+        """
+        Determine whether each classification prediction is correct.
+
+        :param threshold: Decision threshold for binary probabilities.
+        :type threshold: float
+
+        :return: Boolean correctness arrays for both models.
+        :rtype: tuple[numpy.ndarray, numpy.ndarray]
+        """
+        if self.regression:
+            raise ValueError("Classification correctness is not defined for regression.")
+
+        if not 0 <= threshold <= 1:
+            raise ValueError("threshold must be between 0 and 1.")
+
+        if self.probabilities:
+            p1 = (self.pred_1 >= threshold).astype(int)
+            p2 = (self.pred_2 >= threshold).astype(int)
+        else:
+            p1 = self.pred_1
+            p2 = self.pred_2
+
+        return (
+            p1 == self.true_label,
+            p2 == self.true_label,
+        )
+
+    def _plot_agreement(self, right_1, right_2, ax):
+        """
+        Plot the correctness agreement between two models.
+
+        :param right_1: Boolean correctness indicators for Model 1.
+        :type right_1: numpy.ndarray
+        :param right_2: Boolean correctness indicators for Model 2.
+        :type right_2: numpy.ndarray
+        :param ax: Matplotlib axis.
+        :type ax: matplotlib.axes.Axes
+
+        :return: Updated axis.
+        :rtype: matplotlib.axes.Axes
+        """
+        cm = np.array(
+            [
+                [
+                    np.mean(~right_1 & right_2),
+                    np.mean(right_1 & right_2),
+                ],
+                [
+                    np.mean(~right_1 & ~right_2),
+                    np.mean(right_1 & ~right_2),
+                ],
+            ]
+        )
+
+        sns.heatmap(
+            cm,
+            ax=ax,
+            annot=True,
+            fmt=".1%",
+            cmap="Blues",
+            vmin=0,
+            vmax=1,
+            xticklabels=["Wrong", "Correct"],
+            yticklabels=["Correct", "Wrong"],
+        )
+
+        ax.set_xlabel("Model 1")
+        ax.set_ylabel("Model 2")
+        ax.set_title("Prediction correctness agreement")
+
+        return ax
+
+    def compare_predictions(
+        self,
+        error_margin=0.05,
+        error_type="relative",
+        threshold=0.5,
+    ):
+        """
+        Visually compare predictions and prediction correctness.
+
+        For regression, correctness is defined by an absolute or relative
+        error threshold. For classification, correctness is determined by
+        comparing predicted and observed classes.
+
+        :param error_margin: Maximum acceptable regression prediction error.
+        :type error_margin: float
+        :param error_type: Regression error definition, either 'absolute' or 'relative'.
+        :type error_type: str
+        :param threshold: Classification threshold for predicted probabilities.
+        :type threshold: float
+
+        :return: None. Displays comparison plots.
+        :rtype: None
+        """
+        if self.regression:
+            if error_margin < 0:
+                raise ValueError("error_margin cannot be negative.")
+
+            if error_type not in ("absolute", "relative"):
+                raise ValueError("error_type must be 'absolute' or 'relative'.")
+
+            if error_type == "relative":
+                if np.any(self.true_label == 0):
+                    raise ValueError("Relative error is undefined for zero targets.")
+
+                scale = np.abs(self.true_label)
             else:
-                loss_1 = (self.pred_1 - self.true_label) ** 2
-                loss_2 = (self.pred_2 - self.true_label) ** 2
-                result = ttest_rel(loss_1, loss_2)
-                print(f"statistic={round(result.statistic, 3)}, p-value={round(result.pvalue, 3)}")
+                scale = 1
+
+            right_1 = np.abs(self.true_label - self.pred_1) / scale <= error_margin
+
+            right_2 = np.abs(self.true_label - self.pred_2) / scale <= error_margin
 
         else:
-            if self.probabilities:
-                m1_right = np.where(abs(self.true_label - self.pred_1) < error_margin, 1, 0)
-                m2_right = np.where(abs(self.true_label - self.pred_2) < error_margin, 1, 0)
-            else:
-                m1_right = np.where(self.true_label == self.pred_1, 1, 0)
-                m2_right = np.where(self.true_label == self.pred_2, 1, 0)
-            contingency_table = pd.crosstab(m1_right, m2_right).sort_index(ascending=False)[[1, 0]].values
-            result = mcnemar(contingency_table, exact=True)
-            print(f"statistic={round(result.statistic, 3)}, p-value={round(result.pvalue, 3)}")
+            right_1, right_2 = self._correct(threshold)
 
-    def _plot_labels(self, ax):
-        ax.set_xlabel("Model 1 Correct", fontsize=14)
-        ax.set_ylabel("Model 2 Correct", fontsize=14)
-        ax.set_xticklabels(["No", "Yes"], fontsize=12)
-        ax.set_yticklabels(["Yes", "No"], fontsize=12)
-        ax.set_title("Models agreement")
-        return ax
+        if self.regression or self.probabilities:
+            fig, ax = plt.subplots(1, 2, figsize=(12, 5))
+
+            self._plot_agreement(right_1, right_2, ax[0])
+
+            ax[1].scatter(
+                self.pred_1,
+                self.pred_2,
+                alpha=0.6,
+            )
+
+            low = min(self.pred_1.min(), self.pred_2.min())
+            high = max(self.pred_1.max(), self.pred_2.max())
+
+            ax[1].plot(
+                [low, high],
+                [low, high],
+                "--",
+                color="gray",
+            )
+
+            ax[1].set_xlabel("Model 1")
+            ax[1].set_ylabel("Model 2")
+            ax[1].set_title("Prediction comparison")
+            ax[1].set_aspect("equal", adjustable="box")
+
+        else:
+            fig, ax = plt.subplots(figsize=(7, 5))
+            self._plot_agreement(right_1, right_2, ax)
+
+        fig.tight_layout()
+        plt.show()
+
+    def _losses(self, loss, threshold=0.5):
+        """
+        Calculate observation-level losses for both models.
+
+        :param loss: Loss function name.
+        :type loss: str
+        :param threshold: Classification decision threshold.
+        :type threshold: float
+
+        :return: Arrays of observation-level losses.
+        :rtype: tuple[numpy.ndarray, numpy.ndarray]
+
+        :raises ValueError: If the loss is incompatible with the task.
+        """
+        y = self.true_label
+
+        if self.regression:
+            if loss == "squared":
+                return (
+                    (y - self.pred_1) ** 2,
+                    (y - self.pred_2) ** 2,
+                )
+
+            if loss == "absolute":
+                return (
+                    np.abs(y - self.pred_1),
+                    np.abs(y - self.pred_2),
+                )
+
+        elif self.probabilities:
+            if loss == "brier":
+                return (
+                    (y - self.pred_1) ** 2,
+                    (y - self.pred_2) ** 2,
+                )
+
+            if loss == "log_loss":
+                eps = 1e-15
+
+                p1 = np.clip(self.pred_1, eps, 1 - eps)
+                p2 = np.clip(self.pred_2, eps, 1 - eps)
+
+                return (
+                    -(y * np.log(p1) + (1 - y) * np.log1p(-p1)),
+                    -(y * np.log(p2) + (1 - y) * np.log1p(-p2)),
+                )
+
+        if not self.regression and loss == "zero_one":
+            right_1, right_2 = self._correct(threshold)
+
+            return (
+                (~right_1).astype(float),
+                (~right_2).astype(float),
+            )
+
+        raise ValueError(f"Loss '{loss}' is not supported for this prediction type.")
+
+    def statistical_significance(
+        self,
+        error_margin=None,
+        loss=None,
+        threshold=0.5,
+        n_bootstrap=2000,
+        random_state=42,
+    ):
+        """
+        Compare paired model losses using statistical inference.
+
+        For classification correctness, performs an exact McNemar test.
+        For continuous losses, performs a paired t-test and calculates
+        a paired bootstrap confidence interval for the mean loss difference.
+
+        Differences are calculated as Model 1 minus Model 2.
+        Positive values therefore favor Model 2 when comparing losses.
+
+        :param error_margin: Deprecated parameter retained for compatibility.
+        :type error_margin: float or None
+        :param loss: Loss function. Supported values are 'squared', 'absolute',
+            'brier', 'log_loss', and 'zero_one'.
+        :type loss: str or None
+        :param threshold: Decision threshold for classification probabilities.
+        :type threshold: float
+        :param n_bootstrap: Number of bootstrap resamples.
+        :type n_bootstrap: int
+        :param random_state: Random seed.
+        :type random_state: int
+
+        :return: Dictionary containing test statistics, p-values,
+            loss differences, and confidence intervals.
+        :rtype: dict
+
+        :raises ValueError: If the selected loss or bootstrap configuration is invalid.
+
+        .. warning::
+            Inference assumes independent evaluation observations.
+            Results calculated on OOF predictions are exploratory.
+        """
+        if error_margin is not None:
+            warnings.warn(
+                "error_margin is deprecated. Use threshold for classification.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
+        if loss is None:
+            if self.regression:
+                loss = "squared"
+            elif self.probabilities:
+                loss = "brier"
+            else:
+                loss = "zero_one"
+
+        if loss == "zero_one":
+            right_1, right_2 = self._correct(threshold)
+
+            b = int(np.sum(right_1 & ~right_2))
+            c = int(np.sum(~right_1 & right_2))
+
+            table = np.array(
+                [
+                    [np.sum(right_1 & right_2), b],
+                    [c, np.sum(~right_1 & ~right_2)],
+                ]
+            )
+
+            if b + c == 0:
+                p_value = 1.0
+            else:
+                p_value = float(mcnemar(table, exact=True).pvalue)
+
+            return {
+                "test": "McNemar exact",
+                "table": table,
+                "discordant_model_1_only": b,
+                "discordant_model_2_only": c,
+                "p_value": p_value,
+            }
+
+        loss_1, loss_2 = self._losses(loss, threshold)
+
+        differences = np.asarray(
+            loss_1 - loss_2,
+            dtype=float,
+        )
+
+        if not isinstance(n_bootstrap, int) or n_bootstrap < 100:
+            raise ValueError("n_bootstrap must be an integer of at least 100.")
+
+        rng = np.random.default_rng(random_state)
+
+        bootstrap_means = np.empty(n_bootstrap)
+
+        # Process bootstrap samples in batches to limit memory usage.
+        for start in range(0, n_bootstrap, 256):
+            end = min(start + 256, n_bootstrap)
+
+            indices = rng.integers(
+                0,
+                len(differences),
+                size=(end - start, len(differences)),
+            )
+
+            bootstrap_means[start:end] = differences[indices].mean(axis=1)
+
+        ci_lower, ci_upper = np.quantile(
+            bootstrap_means,
+            [0.025, 0.975],
+        )
+
+        if len(differences) > 1:
+            test = ttest_rel(loss_1, loss_2)
+            statistic = float(test.statistic)
+            p_value = float(test.pvalue)
+        else:
+            statistic = np.nan
+            p_value = np.nan
+
+        return {
+            "test": "paired losses",
+            "loss": loss,
+            "mean_loss_model_1": float(np.mean(loss_1)),
+            "mean_loss_model_2": float(np.mean(loss_2)),
+            "mean_difference": float(np.mean(differences)),
+            "ci_95": (float(ci_lower), float(ci_upper)),
+            "t_statistic": statistic,
+            "p_value": p_value,
+            "n_observations": len(differences),
+        }
+
+    def _plot_grouped(self, columns, title, ylabel):
+        """
+        Plot overall and target-quantile comparisons.
+
+        :param columns: Names of the two columns to compare.
+        :type columns: list[str]
+        :param title: Figure title.
+        :type title: str
+        :param ylabel: Vertical axis label.
+        :type ylabel: str
+
+        :return: Data used to construct the plots.
+        :rtype: pandas.DataFrame
+        """
+        if not self.regression:
+            raise ValueError("Target quantile comparisons require regression.")
+
+        if not all(c in self.interval_df for c in columns):
+            raise ValueError("Both result dictionaries must contain the required values.")
+
+        tmp = self.interval_df[["target_quantile", *columns]].copy()
+
+        tmp = tmp.rename(
+            columns={
+                columns[0]: "Model 1",
+                columns[1]: "Model 2",
+            }
+        )
+
+        fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+
+        tmp[["Model 1", "Model 2"]].mean().plot.bar(
+            ax=ax[0],
+            rot=0,
+        )
+
+        grouped = tmp.groupby("target_quantile")[["Model 1", "Model 2"]].mean()
+
+        grouped.plot.bar(ax=ax[1], rot=0)
+
+        ax[0].set_ylabel(ylabel)
+        ax[1].set_ylabel(ylabel)
+        ax[1].set_xlabel("Target quantile")
+
+        fig.suptitle(title)
+        fig.tight_layout()
+        plt.show()
+
+        return tmp
 
     def compare_model_stability(self):
         """
-        Compares the width of the predictions made from each fold, both globally and per target quantile
+        Compare fold prediction spreads between two regression models.
+
+        The spread is the difference between the maximum and minimum
+        predictions across fitted fold models.
+
+        :return: DataFrame containing model spreads and target quantiles.
+        :rtype: pandas.DataFrame
+
+        :raises ValueError: If fold predictions are unavailable.
+
+        .. note::
+            Fold prediction spread is a descriptive measure of model
+            instability, not a confidence interval.
         """
-        fig, ax = plt.subplots(1, 2, figsize=(15, 5))
+        return self._plot_grouped(
+            [
+                "prediction_spread_model_1",
+                "prediction_spread_model_2",
+            ],
+            title="Fold prediction spread",
+            ylabel="Prediction range",
+        )
 
-        fig.suptitle("Model stability")
-
-        tmp = self.interval_df[["target_quantile", "prediction_spread_model_1", "prediction_spread_model_2"]].copy()
-
-        tmp.columns = ["target_quantile", "Model 1", "Model 2"]
-
-        self._plot_interval_comparison(data=tmp, ax=ax)
-
-    def compare_prediction_intervals(self):
+    def compare_prediction_intervals(self, coverage=0.9):
         """
-        Compare the width and coverage of the prediction invervals, both globally and per target quantile
+        Compare regression prediction interval coverage and efficiency.
+
+        Calculates empirical coverage, average interval half-width,
+        and the mean interval score.
+
+        :param coverage: Nominal target coverage probability.
+        :type coverage: float
+
+        :return: DataFrame containing interval evaluation metrics.
+        :rtype: pandas.DataFrame
+
+        :raises ValueError: If prediction intervals are unavailable
+            or the coverage parameter is invalid.
         """
-        if self.prediction_intervals:
-            fig, ax = plt.subplots(1, 2, figsize=(15, 5))
+        if not self.regression or not self.prediction_intervals:
+            raise ValueError("Both regression models must provide test_intervals.")
 
-            fig.suptitle("Prediction intervals")
+        if not 0 < coverage < 1:
+            raise ValueError("coverage must be strictly between 0 and 1.")
 
-            tmp = self.interval_df[
-                ["target_quantile", "prediction_interval_size_model_1", "prediction_interval_size_model_2"]
-            ].copy()
+        self._plot_grouped(
+            [
+                "prediction_interval_half_width_model_1",
+                "prediction_interval_half_width_model_2",
+            ],
+            title="Prediction interval half-width",
+            ylabel="Half-width",
+        )
 
-            tmp.columns = ["target_quantile", "Model 1", "Model 2"]
+        tmp = self.interval_df[["target_quantile"]].copy()
 
-            self._plot_interval_comparison(data=tmp, ax=ax)
+        summary = {}
 
-            tmp = self.interval_df.copy()
+        for i, predictions in (
+            (1, self.pred_1),
+            (2, self.pred_2),
+        ):
+            widths = self.interval_df[f"prediction_interval_half_width_model_{i}"].to_numpy()
 
-            fig, ax = plt.subplots(1, 2, figsize=(15, 5))
+            errors = np.abs(self.true_label - predictions)
 
-            fig.suptitle("Prediction intervals coverage")
+            covered = errors <= widths
 
-            tmp = self.interval_df.copy()
+            interval_scores = 2 * widths + 2 / (1 - coverage) * np.maximum(errors - widths, 0)
 
-            tmp["Model 1"] = (
-                abs(tmp["true_label_model_1"] - tmp["predicted_label_model_1"])
-                < tmp["prediction_interval_size_model_1"]
+            tmp[f"Model {i}"] = covered
+
+            summary[f"Model {i}"] = {
+                "coverage": float(covered.mean()),
+                "mean_half_width": float(widths.mean()),
+                "mean_interval_score": float(interval_scores.mean()),
+            }
+
+        fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+
+        tmp[["Model 1", "Model 2"]].mean().plot.bar(
+            ax=ax[0],
+            rot=0,
+        )
+
+        tmp.groupby("target_quantile")[["Model 1", "Model 2"]].mean().plot.bar(
+            ax=ax[1],
+            rot=0,
+        )
+
+        for axis in ax:
+            axis.axhline(
+                coverage,
+                linestyle="--",
+                color="gray",
             )
-            tmp["Model 2"] = (
-                abs(tmp["true_label_model_2"] - tmp["predicted_label_model_2"])
-                < tmp["prediction_interval_size_model_2"]
-            )
+            axis.set_ylim(0, 1)
+            axis.set_ylabel("Empirical coverage")
 
-            tmp[["Model 1", "Model 2"]].mean().plot(kind="bar", ax=ax[0])
+        ax[1].set_xlabel("Target quantile")
 
-            ax[0].set_xticklabels(["Model 1", "Model 2"], rotation=0)
-
-            tmp.groupby("target_quantile")[["Model 1", "Model 2"]].mean().plot(kind="bar", ax=ax[1])
-
-            ax[1].set_xticklabels(ax[1].get_xticklabels(), rotation=0)
-            ax[1].set_xlabel("")
-            ax[1].legend(loc="lower right")
-
-            plt.show()
-
-    def _plot_interval_comparison(self, data, ax):
-        stds = data[["Model 1", "Model 2"]].std()
-
-        data[["Model 1", "Model 2"]].mean().plot(kind="bar", ax=ax[0], yerr=stds, capsize=5)
-
-        ax[0].set_xticklabels(["Model 1", "Model 2"], rotation=0)
-
-        grouped_means = data.groupby("target_quantile")[["Model 1", "Model 2"]].mean()
-        grouped_stds = data.groupby("target_quantile")[["Model 1", "Model 2"]].std()
-
-        original_labels = grouped_means.index
-        x_positions = np.arange(len(grouped_means.index))
-
-        for i, model in enumerate(grouped_means.columns):
-            # Use numeric positions instead of categorical
-            bar_positions = x_positions + (i * 0.35 - 0.175)
-            ax[1].bar(bar_positions, grouped_means[model], yerr=grouped_stds[model], label=model, capsize=5, width=0.35)
-
-        ax[1].set_xticks(x_positions)
-        ax[1].set_xticklabels(original_labels)
-        ax[1].legend()
-
+        fig.suptitle("Prediction interval coverage")
+        fig.tight_layout()
         plt.show()
+
+        return pd.DataFrame(summary).T
+
+    def compare_probability_calibration(self, n_bins=10):
+        """
+        Compare binary probability quality and calibration.
+
+        Calculates Brier score and log loss for both models and
+        displays reliability diagrams using quantile-based bins.
+
+        :param n_bins: Number of bins used in reliability diagrams.
+        :type n_bins: int
+
+        :return: DataFrame containing Brier scores and log losses.
+        :rtype: pandas.DataFrame
+
+        :raises ValueError: If the predictions are not binary probabilities.
+        """
+        if self.regression or not self.probabilities:
+            raise ValueError("Probability calibration comparison requires " "binary probability predictions.")
+
+        if not isinstance(n_bins, int) or n_bins < 2:
+            raise ValueError("n_bins must be an integer >= 2.")
+
+        metrics = {}
+
+        fig, ax = plt.subplots(figsize=(7, 5))
+
+        ax.plot(
+            [0, 1],
+            [0, 1],
+            "--",
+            color="gray",
+            label="Perfect calibration",
+        )
+
+        for name, probabilities in (
+            ("Model 1", self.pred_1),
+            ("Model 2", self.pred_2),
+        ):
+            metrics[name] = {
+                "brier": brier_score_loss(
+                    self.true_label,
+                    probabilities,
+                ),
+                "log_loss": log_loss(
+                    self.true_label,
+                    np.clip(
+                        probabilities,
+                        1e-15,
+                        1 - 1e-15,
+                    ),
+                    labels=[0, 1],
+                ),
+            }
+
+            fraction_positive, mean_probability = calibration_curve(
+                self.true_label,
+                probabilities,
+                n_bins=n_bins,
+                strategy="quantile",
+            )
+
+            ax.plot(
+                mean_probability,
+                fraction_positive,
+                marker="o",
+                label=name,
+            )
+
+        ax.set_xlabel("Mean predicted probability")
+        ax.set_ylabel("Observed positive rate")
+        ax.set_title("Probability calibration")
+        ax.legend()
+
+        fig.tight_layout()
+        plt.show()
+
+        return pd.DataFrame(metrics).T
