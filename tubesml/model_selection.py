@@ -1,3 +1,5 @@
+import warnings
+
 import pandas as pd
 from sklearn.model_selection import GridSearchCV
 from sklearn.model_selection import RandomizedSearchCV
@@ -60,10 +62,10 @@ def grid_search(data, target, estimator, param_grid, scoring, cv, random=False):
             return_train_score=True,
         )
 
-    pd.options.mode.chained_assignment = None  # turn on and off a warning of pandas
-    tmp = data.copy()
-    grid = grid.fit(tmp, target)
-    pd.options.mode.chained_assignment = "warn"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore")  # pandas warnings
+        tmp = data.copy()
+        grid = grid.fit(tmp, target)
 
     result = pd.DataFrame(grid.cv_results_).sort_values(by="mean_test_score", ascending=False).reset_index()
 

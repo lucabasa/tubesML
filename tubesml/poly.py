@@ -92,6 +92,6 @@ class DfPolynomial(BaseTransformer):
             X_tr = pd.concat([X[[col for col in X if col not in self.to_interact]], X_int], axis=1)
 
         if self.include_bias:
-            X_tr.rename(columns={"1": "BIAS_TERM"}, inplace=True)
+            X_tr = X_tr.rename(columns={"1": "BIAS_TERM"})
 
         return X_tr
